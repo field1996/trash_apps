@@ -87,6 +87,8 @@ function isBlacklisted(url: string, blacklist: string[]): boolean {
  * Google の goto?url=... 形式リンクを、実際の遷移先URLに解決する。
  * 失敗・タイムアウト時は元のリンクをそのまま返す。
  */
+let gotoDumpCount = 0;
+
 async function resolveGoto(link: string): Promise<string> {
   if (!link || !link.startsWith("https://www.google.com/goto")) return link;
   const ctrl = new AbortController();
@@ -111,7 +113,16 @@ async function resolveGoto(link: string): Promise<string> {
       html.match(/http-equiv=["']refresh["'][^>]*url=([^"'>\s]+)/i) ||
       html.match(/<a[^>]+href=["'](https?:\/\/(?!www\.google\.com)[^"']+)["']/i);
     if (m) return m[1].replace(/&amp;/g, "&");
+    // JS文字列内にエスケープされたURL (\\u003d 等) がある場合も拾う
+    const decoded = html.replace(/\\u003d/gi, "=").replace(/\\u0026/gi, "&").replace(/\\\//g, "/");
+    const m2 = decoded.match(/https?:\/\/(?!(?:www\.)?google\.com|www\.gstatic\.com|fonts\.g)[^\s"'<>\\]+/i);
+    if (m2) return m2[0].replace(/&amp;/g, "&");
     console.log("[goto-resolve] unresolved status=" + res.status);
+    if (gotoDumpCount < 2) {
+      gotoDumpCount++;
+      console.log("[goto-resolve] content-type=" + res.headers.get("content-type") +
+        " len=" + html.length + " body=" + html.replace(/\s+/g, " ").slice(0, 2500));
+    }
   } catch (e) {
     console.log("[goto-resolve] error:", (e as Error).message);
   } finally {
