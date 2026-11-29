@@ -89,7 +89,7 @@ function isBlacklisted(url: string, blacklist: string[]): boolean {
  * 失敗・タイムアウト時は元のリンクをそのまま返す。
  */
 const GOTO_PREFIX = "https://www.google.com/goto";
-const MAX_HOPS = 3;
+const MAX_HOPS = 1; // 中継ページ(待ち時間つきの自動アクセス確認)は追跡しない
 
 function isGoogleHost(u: string): boolean {
   try {
@@ -112,7 +112,7 @@ function extractMetaRefresh(html: string, base: string): string | null {
   return null;
 }
 
-async function resolveGoto(link: string, dumpBody = false): Promise<string> {
+async function resolveGoto(link: string): Promise<string> {
   if (!link || !link.startsWith(GOTO_PREFIX)) return link;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5500);
@@ -120,8 +120,6 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
   let current = link;
   let lastHtml = "";
   let lastStatus = 0;
-  let firstHtml = "";
-  let firstUrl = "";
   try {
     for (let hop = 0; hop < MAX_HOPS; hop++) {
       const res = await fetch(current, {
@@ -150,7 +148,6 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
       }
 
       lastHtml = (await res.text()).slice(0, 30000);
-      if (hop === 0) { firstHtml = lastHtml; firstUrl = current; }
       const next = extractMetaRefresh(lastHtml, current);
       if (next) {
         if (!isGoogleHost(next)) return next;
@@ -164,34 +161,6 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
         if (h && !isGoogleHost(h)) return h;
       }
       break;
-    }
-    console.log("[goto-resolve] unresolved status=" + lastStatus + " hops-url=" + current.slice(0, 80));
-    if (dumpBody && firstHtml) {
-      // 調査用(1ページにつき1回): 1段目の中継ページ本文(<style>除く)と、2段目リクエストの条件別テスト
-      const strip = (h: string) => h.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/\s+/g, " ");
-      console.log("[goto-probe] cookies=" + [...cookies.keys()].join(",") + " hop0-body=" + strip(firstHtml).slice(0, 3500));
-      const nxt = extractMetaRefresh(firstHtml, firstUrl);
-      if (nxt) {
-        const cookieHeader = [...cookies].map(([k, v]) => k + "=" + v).join("; ");
-        const gsid = new URL(link).searchParams.get("gsessionid") ?? "";
-        const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-        const variants: [string, string, Record<string, string>][] = [
-          ["A:plain", nxt, { "User-Agent": ua }],
-          ["B:referer", nxt, { "User-Agent": ua, Referer: firstUrl }],
-          ["C:referer+cookie", nxt, { "User-Agent": ua, Referer: firstUrl, ...(cookieHeader ? { Cookie: cookieHeader } : {}) }],
-          ["D:+gsessionid", nxt + "&gsessionid=" + gsid, { "User-Agent": ua, Referer: firstUrl, ...(cookieHeader ? { Cookie: cookieHeader } : {}) }],
-          ["E:orig-url-again", firstUrl, { "User-Agent": ua, Referer: "https://www.google.com/" }],
-        ];
-        await Promise.all(variants.map(async ([name, url, headers]) => {
-          try {
-            const r = await fetch(url, { redirect: "manual", headers, signal: AbortSignal.timeout(2500) });
-            const t = r.status === 200 ? strip((await r.text()).slice(0, 30000)).slice(0, 200) : "";
-            console.log("[goto-probe] " + name + " status=" + r.status + " location=" + (r.headers.get("location") ?? "-") + (t ? " body200=" + t : ""));
-          } catch (e) {
-            console.log("[goto-probe] " + name + " error=" + (e as Error).message);
-          }
-        }));
-      }
     }
   } catch (e) {
     console.log("[goto-resolve] error:", (e as Error).message);
@@ -392,8 +361,7 @@ export const handler: Handler = async (event: HandlerEvent) => {
       const rawItems: { link: string; title: string; snippet: string }[] = serperData.organic ?? [];
 
 
-      const firstGotoIdx = rawItems.findIndex((it) => it.link?.startsWith("https://www.google.com/goto"));
-      const resolvedLinks = await Promise.all(rawItems.map((item, i) => resolveGoto(item.link, i === firstGotoIdx)));
+      const resolvedLinks = await Promise.all(rawItems.map((item) => resolveGoto(item.link)));
       rawItems.forEach((it, i) => {
         if (it.link !== resolvedLinks[i] && it.link?.startsWith("https://www.google.com/goto")) {
           console.log("[goto-resolve] sample: " + it.link.slice(0, 60) + "... => " + resolvedLinks[i]);
