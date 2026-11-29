@@ -85,40 +85,88 @@ function isBlacklisted(url: string, blacklist: string[]): boolean {
 
 /**
  * Google の goto?url=... 形式リンクを、実際の遷移先URLに解決する。
+ * goto は中継ページ(meta refresh)を挟むことがあるため、最大 MAX_HOPS 段まで追跡する。
  * 失敗・タイムアウト時は元のリンクをそのまま返す。
  */
-async function resolveGoto(link: string, dumpBody = false): Promise<string> {
-  if (!link || !link.startsWith("https://www.google.com/goto")) return link;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4000);
+const GOTO_PREFIX = "https://www.google.com/goto";
+const MAX_HOPS = 3;
+
+function isGoogleHost(u: string): boolean {
   try {
-    const res = await fetch(link, {
-      redirect: "manual",
-      signal: ctrl.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-        "Accept-Language": "ja,en;q=0.8",
-      },
-    });
-    const loc = res.headers.get("location");
-    if (loc) {
-      const abs = new URL(loc, link).toString();
-      if (!abs.startsWith("https://www.google.com/goto")) return abs;
+    const h = new URL(u).hostname;
+    return /(^|\.)(google|gstatic|googleapis)\./i.test(h);
+  } catch {
+    return true;
+  }
+}
+
+function extractMetaRefresh(html: string, base: string): string | null {
+  // <meta ... content="5;url=/goto?..." ... http-equiv="refresh"> (属性の順序は不定)
+  const tags = html.match(/<meta[^>]+>/gi) ?? [];
+  for (const tag of tags) {
+    if (!/http-equiv=["']?refresh/i.test(tag)) continue;
+    const c = tag.match(/content=["']([^"']*)["']/i);
+    const u = c?.[1].match(/url=(.+)$/i);
+    if (u) return new URL(u[1].replace(/&amp;/g, "&").trim(), base).toString();
+  }
+  return null;
+}
+
+async function resolveGoto(link: string, dumpBody = false): Promise<string> {
+  if (!link || !link.startsWith(GOTO_PREFIX)) return link;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5500);
+  const cookies = new Map<string, string>();
+  let current = link;
+  let lastHtml = "";
+  let lastStatus = 0;
+  try {
+    for (let hop = 0; hop < MAX_HOPS; hop++) {
+      const res = await fetch(current, {
+        redirect: "manual",
+        signal: ctrl.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+          "Accept-Language": "ja,en;q=0.8",
+          ...(cookies.size ? { Cookie: [...cookies].map(([k, v]) => k + "=" + v).join("; ") } : {}),
+        },
+      });
+      lastStatus = res.status;
+      const setCookies: string[] = (res.headers as any).getSetCookie?.() ?? [];
+      for (const sc of setCookies) {
+        const [kv] = sc.split(";");
+        const i = kv.indexOf("=");
+        if (i > 0) cookies.set(kv.slice(0, i).trim(), kv.slice(i + 1).trim());
+      }
+
+      const loc = res.headers.get("location");
+      if (loc) {
+        const abs = new URL(loc, current).toString();
+        if (!isGoogleHost(abs)) return abs;
+        current = abs;
+        continue;
+      }
+
+      lastHtml = (await res.text()).slice(0, 30000);
+      const next = extractMetaRefresh(lastHtml, current);
+      if (next) {
+        if (!isGoogleHost(next)) return next;
+        current = next;
+        continue;
+      }
+      // 中継ページに外部リンクが直接載っている場合
+      const a = lastHtml.match(/<a[^>]+href=["'](https?:\/\/[^"']+)["']/gi) ?? [];
+      for (const tag of a) {
+        const h = tag.match(/href=["']([^"']+)["']/i)?.[1].replace(/&amp;/g, "&");
+        if (h && !isGoogleHost(h)) return h;
+      }
+      break;
     }
-    // 3xx でない場合: HTML内の meta refresh / リンクから遷移先を探す
-    const html = (await res.text()).slice(0, 20000);
-    const m =
-      html.match(/http-equiv=["']refresh["'][^>]*url=([^"'>\s]+)/i) ||
-      html.match(/<a[^>]+href=["'](https?:\/\/(?!www\.google\.com)[^"']+)["']/i);
-    if (m) return m[1].replace(/&amp;/g, "&");
-    // JS文字列内にエスケープされたURL (\\u003d 等) がある場合も拾う
-    const decoded = html.replace(/\\u003d/gi, "=").replace(/\\u0026/gi, "&").replace(/\\\//g, "/");
-    const m2 = decoded.match(/https?:\/\/(?!(?:www\.)?google\.com|www\.gstatic\.com|fonts\.g)[^\s"'<>\\]+/i);
-    if (m2) return m2[0].replace(/&amp;/g, "&");
-    console.log("[goto-resolve] unresolved status=" + res.status);
-    if (dumpBody) {
-      console.log("[goto-resolve] content-type=" + res.headers.get("content-type") +
-        " len=" + html.length + " body=" + html.replace(/\s+/g, " ").slice(0, 2500));
+    console.log("[goto-resolve] unresolved status=" + lastStatus + " hops-url=" + current.slice(0, 80));
+    if (dumpBody && lastHtml) {
+      // <style> を除いた本文のみ出力 (調査用)
+      const body = lastHtml.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/\s+/g, " ");
+      console.log("[goto-resolve] body=" + body.slice(0, 2500));
     }
   } catch (e) {
     console.log("[goto-resolve] error:", (e as Error).message);
