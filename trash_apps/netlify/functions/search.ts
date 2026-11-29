@@ -120,6 +120,8 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
   let current = link;
   let lastHtml = "";
   let lastStatus = 0;
+  let firstHtml = "";
+  let firstUrl = "";
   try {
     for (let hop = 0; hop < MAX_HOPS; hop++) {
       const res = await fetch(current, {
@@ -148,6 +150,7 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
       }
 
       lastHtml = (await res.text()).slice(0, 30000);
+      if (hop === 0) { firstHtml = lastHtml; firstUrl = current; }
       const next = extractMetaRefresh(lastHtml, current);
       if (next) {
         if (!isGoogleHost(next)) return next;
@@ -163,10 +166,32 @@ async function resolveGoto(link: string, dumpBody = false): Promise<string> {
       break;
     }
     console.log("[goto-resolve] unresolved status=" + lastStatus + " hops-url=" + current.slice(0, 80));
-    if (dumpBody && lastHtml) {
-      // <style> を除いた本文のみ出力 (調査用)
-      const body = lastHtml.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/\s+/g, " ");
-      console.log("[goto-resolve] body=" + body.slice(0, 2500));
+    if (dumpBody && firstHtml) {
+      // 調査用(1ページにつき1回): 1段目の中継ページ本文(<style>除く)と、2段目リクエストの条件別テスト
+      const strip = (h: string) => h.replace(/<style[\s\S]*?<\/style>/gi, "").replace(/\s+/g, " ");
+      console.log("[goto-probe] cookies=" + [...cookies.keys()].join(",") + " hop0-body=" + strip(firstHtml).slice(0, 3500));
+      const nxt = extractMetaRefresh(firstHtml, firstUrl);
+      if (nxt) {
+        const cookieHeader = [...cookies].map(([k, v]) => k + "=" + v).join("; ");
+        const gsid = new URL(link).searchParams.get("gsessionid") ?? "";
+        const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+        const variants: [string, string, Record<string, string>][] = [
+          ["A:plain", nxt, { "User-Agent": ua }],
+          ["B:referer", nxt, { "User-Agent": ua, Referer: firstUrl }],
+          ["C:referer+cookie", nxt, { "User-Agent": ua, Referer: firstUrl, ...(cookieHeader ? { Cookie: cookieHeader } : {}) }],
+          ["D:+gsessionid", nxt + "&gsessionid=" + gsid, { "User-Agent": ua, Referer: firstUrl, ...(cookieHeader ? { Cookie: cookieHeader } : {}) }],
+          ["E:orig-url-again", firstUrl, { "User-Agent": ua, Referer: "https://www.google.com/" }],
+        ];
+        await Promise.all(variants.map(async ([name, url, headers]) => {
+          try {
+            const r = await fetch(url, { redirect: "manual", headers, signal: AbortSignal.timeout(2500) });
+            const t = r.status === 200 ? strip((await r.text()).slice(0, 30000)).slice(0, 200) : "";
+            console.log("[goto-probe] " + name + " status=" + r.status + " location=" + (r.headers.get("location") ?? "-") + (t ? " body200=" + t : ""));
+          } catch (e) {
+            console.log("[goto-probe] " + name + " error=" + (e as Error).message);
+          }
+        }));
+      }
     }
   } catch (e) {
     console.log("[goto-resolve] error:", (e as Error).message);
