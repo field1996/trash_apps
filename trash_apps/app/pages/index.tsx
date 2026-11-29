@@ -33,6 +33,11 @@ export default function Home() {
               <a style={styles.link}>検索結果スクレイパー</a>
             </Link>
           </li>
+          <li style={styles.listItem}>
+            <Link href="/x-saver" legacyBehavior>
+              <a style={styles.link}>X投稿保存ツール</a>
+            </Link>
+          </li>
         </ul>
       </nav>
     </div>
