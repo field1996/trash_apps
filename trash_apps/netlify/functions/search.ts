@@ -87,9 +87,7 @@ function isBlacklisted(url: string, blacklist: string[]): boolean {
  * Google の goto?url=... 形式リンクを、実際の遷移先URLに解決する。
  * 失敗・タイムアウト時は元のリンクをそのまま返す。
  */
-let gotoDumpCount = 0;
-
-async function resolveGoto(link: string): Promise<string> {
+async function resolveGoto(link: string, dumpBody = false): Promise<string> {
   if (!link || !link.startsWith("https://www.google.com/goto")) return link;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
@@ -115,11 +113,10 @@ async function resolveGoto(link: string): Promise<string> {
     if (m) return m[1].replace(/&amp;/g, "&");
     // JS文字列内にエスケープされたURL (\\u003d 等) がある場合も拾う
     const decoded = html.replace(/\\u003d/gi, "=").replace(/\\u0026/gi, "&").replace(/\\\//g, "/");
-    const m2 = decoded.match(/https?:\/\/(?![^\/\s"']*(?:google|gstatic|googleapis|gvt1|youtube\.com\/t\/))[^\s"'<>\\]+/i);
+    const m2 = decoded.match(/https?:\/\/(?!(?:www\.)?google\.com|www\.gstatic\.com|fonts\.g)[^\s"'<>\\]+/i);
     if (m2) return m2[0].replace(/&amp;/g, "&");
     console.log("[goto-resolve] unresolved status=" + res.status);
-    if (gotoDumpCount < 2) {
-      gotoDumpCount++;
+    if (dumpBody) {
       console.log("[goto-resolve] content-type=" + res.headers.get("content-type") +
         " len=" + html.length + " body=" + html.replace(/\s+/g, " ").slice(0, 2500));
     }
@@ -322,7 +319,13 @@ export const handler: Handler = async (event: HandlerEvent) => {
       const rawItems: { link: string; title: string; snippet: string }[] = serperData.organic ?? [];
 
 
-      const resolvedLinks = await Promise.all(rawItems.map((item) => resolveGoto(item.link)));
+      const firstGotoIdx = rawItems.findIndex((it) => it.link?.startsWith("https://www.google.com/goto"));
+      const resolvedLinks = await Promise.all(rawItems.map((item, i) => resolveGoto(item.link, i === firstGotoIdx)));
+      rawItems.forEach((it, i) => {
+        if (it.link !== resolvedLinks[i] && it.link?.startsWith("https://www.google.com/goto")) {
+          console.log("[goto-resolve] sample: " + it.link.slice(0, 60) + "... => " + resolvedLinks[i]);
+        }
+      });
       const rawResults: SearchResult[] = rawItems.map((item, i) => ({
         url: resolvedLinks[i],
         title: item.title,
