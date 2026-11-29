@@ -115,7 +115,7 @@ async function resolveGoto(link: string): Promise<string> {
     if (m) return m[1].replace(/&amp;/g, "&");
     // JS文字列内にエスケープされたURL (\\u003d 等) がある場合も拾う
     const decoded = html.replace(/\\u003d/gi, "=").replace(/\\u0026/gi, "&").replace(/\\\//g, "/");
-    const m2 = decoded.match(/https?:\/\/(?!(?:www\.)?google\.com|www\.gstatic\.com|fonts\.g)[^\s"'<>\\]+/i);
+    const m2 = decoded.match(/https?:\/\/(?![^\/\s"']*(?:google|gstatic|googleapis|gvt1|youtube\.com\/t\/))[^\s"'<>\\]+/i);
     if (m2) return m2[0].replace(/&amp;/g, "&");
     console.log("[goto-resolve] unresolved status=" + res.status);
     if (gotoDumpCount < 2) {
